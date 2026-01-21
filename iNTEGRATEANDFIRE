@@ -1,0 +1,68 @@
+# Jupyter: enable plot rendering inside the notebook (this allows us to actually show the output of the code visually)
+%matplotlib inline
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+# --- Neuron 1 Parameters (realistic, in mV and pA) ---
+
+C1 = 200.0   #Capacitance (Cell membrane)   
+V_th1 = -20.0   #Threshold voltage
+V_reset1 = -65.0    #Resets the voltage to -65 mV (RMP)
+V_rest1 = -65.0          #Voltage at rest
+I_ext1 = 300.0    #Current (movement of ions)
+
+
+# --- Neuron 2 Parameters
+C2      = 150.0    #Capacitance (Cell membrane) 
+V_th2   = -30.0    #Threshold voltage
+V_reset2= -65.0    ##Resets the voltage to -65 mV (RMP)
+V_rest2 = -65.0    #Voltage at rest
+I_ext2  = 220.0    #Current (movement of ions)
+
+T = 100.0          # total time (ms)
+dt = 0.1           # time step (ms)
+time = np.arange(0, T, dt)
+
+# --- Initialize voltage and spike times ---
+V1 = np.full_like(time, V_rest)  # set all values to resting voltage
+V2 = np.full_like(time, V_rest2, dtype=float)
+
+spike_times_1 = []
+spike_times_2 = []
+
+
+# --- Simulation Loop ---
+for i in range(1, len(time)):
+    # Neuron 1 (perfect integrate-and-fire)
+    dV1 = (I_ext1 / C1) * dt
+    V1[i] = V1[i-1] + dV1
+    if V1[i] >= V_th1:
+        V1[i-1] = 40.0      # spike marker for visualization
+        V1[i]   = V_reset1  # reset
+        spike_times_1.append(time[i])
+
+    # Neuron 2 (perfect integrate-and-fire with different parameters)
+    dV2 = (I_ext2 / C2) * dt
+    V2[i] = V2[i-1] + dV2
+    if V2[i] >= V_th2:
+        V2[i-1] = 40.0
+        V2[i]   = V_reset2
+        spike_times_2.append(time[i])
+
+# --- Plotting ---
+plt.figure(figsize=(10, 4))
+
+plt.plot(time, V1, label='Neuron 1: membrane potential')
+plt.plot(time, V2, label='Neuron 2: membrane potential')
+
+# Show both thresholds
+plt.axhline(V_th1, linestyle='--', label='Neuron 1 threshold')
+plt.axhline(V_th2, linestyle='--', label='Neuron 2 threshold')
+
+plt.xlabel('Time (ms)')
+plt.ylabel('Membrane voltage (mV)')
+plt.title('Two Integrate-and-Fire Neurons (Different Conditions)')
+plt.grid(True)
+plt.legend()
+plt.show()
