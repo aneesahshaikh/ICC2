@@ -1,0 +1,210 @@
+import argparse
+import csv
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+# -----------------------------
+# Model
+# -----------------------------
+def receptor_potential(intensity, v_max=15.0, k=0.25):
+    """Saturating generator (receptor) potential vs stimulus intensity."""
+    return v_max * (1 - np.exp(-k * intensity))
+
+
+def lif_rate_from_drive(
+    drive,
+    t_ms=1000,
+    dt=0.1,
+    v_rest=-65.0,
+    v_reset=-65.0,
+    v_th=-50.0,
+    tau_m=20.0,
+    refractory_ms=2.0,
+    noise_std=0.8,
+    seed=0,
+):
+    """Simulate LIF neuron and return firing rate in Hz for a constant drive."""
+    rng = np.random.default_rng(seed)
+    n = int(t_ms / dt)
+    v = v_rest
+    spike_count = 0
+
+    refrac_steps = int(refractory_ms / dt)
+    refrac_count = 0
+
+    for _ in range(1, n):
+        if refrac_count > 0:
+            v = v_reset
+            refrac_count -= 1
+            continue
+
+        noise = rng.normal(0.0, noise_std)
+        dv = (-(v - v_rest) + drive + noise) * (dt / tau_m)
+        v = v + dv
+
+        if v >= v_th:
+            spike_count += 1
+            v = v_reset
+            refrac_count = refrac_steps
+
+    return spike_count / (t_ms / 1000.0)
+
+
+def predict_rate_curve(intensities, v_max, k, sim_repeats=5, **lif_kwargs):
+    """
+    Predict mean firing rate for each intensity by simulating multiple repeats
+    (averages out randomness).
+    """
+    rates = []
+    for I in intensities:
+        drive = receptor_potential(I, v_max=v_max, k=k)
+        rep_rates = []
+        for r in range(sim_repeats):
+            rep_rates.append(lif_rate_from_drive(drive, seed=1234 + r, **lif_kwargs))
+        rates.append(float(np.mean(rep_rates)))
+    return np.array(rates)
+
+
+# -----------------------------
+# Data loading
+# -----------------------------
+def load_rate_curve_csv(path):
+    """Load CSV with columns: intensity, rate_hz"""
+    intensities = []
+    rates = []
+    with open(path, "r", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            intensities.append(float(row["intensity"]))
+            rates.append(float(row["rate_hz"]))
+    return np.array(intensities), np.array(rates)
+
+
+def load_spike_times_csv(path):
+    """
+    Load CSV with columns:
+      trial_id, intensity, spike_time_ms, duration_ms
+
+    Returns a rate curve by computing rate per trial then averaging per intensity.
+    """
+    rows = []
+    with open(path, "r", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            rows.append({
+                "trial_id": row["trial_id"],
+                "intensity": float(row["intensity"]),
+                "spike_time_ms": float(row["spike_time_ms"]),
+                "duration_ms": float(row["duration_ms"]),
+            })
+
+    # group by (trial_id, intensity)
+    trial_map = {}
+    for r in rows:
+        key = (r["trial_id"], r["intensity"])
+        if key not in trial_map:
+            trial_map[key] = {"duration_ms": r["duration_ms"], "spikes": 0}
+        trial_map[key]["spikes"] += 1
+
+    # compute rate per trial, then average by intensity
+    intensity_to_trial_rates = {}
+    for (trial_id, intensity), info in trial_map.items():
+        rate = info["spikes"] / (info["duration_ms"] / 1000.0)
+        intensity_to_trial_rates.setdefault(intensity, []).append(rate)
+
+    intensities = np.array(sorted(intensity_to_trial_rates.keys()))
+    rates = np.array([np.mean(intensity_to_trial_rates[I]) for I in intensities])
+    return intensities, rates
+
+
+# -----------------------------
+# Fitting (no SciPy required)
+# -----------------------------
+def fit_vmax_k(intensities, rates_obs, lif_kwargs, sim_repeats=5):
+    """
+    Simple biologically interpretable fit:
+      - v_max in [5, 40]
+      - k in [0.01, 1.0]
+    Uses random search + local refinement (fast enough for small datasets).
+    """
+    rng = np.random.default_rng(0)
+
+    def loss(v_max, k):
+        pred = predict_rate_curve(intensities, v_max, k, sim_repeats=sim_repeats, **lif_kwargs)
+        return float(np.mean((pred - rates_obs) ** 2))
+
+    # random search
+    best = (math.inf, None, None)
+    for _ in range(80):
+        v_max = rng.uniform(5.0, 40.0)
+        k = rng.uniform(0.01, 1.0)
+        L = loss(v_max, k)
+        if L < best[0]:
+            best = (L, v_max, k)
+
+    # local refinement around best
+    _, v0, k0 = best
+    for _ in range(80):
+        v_max = np.clip(rng.normal(v0, 3.0), 5.0, 40.0)
+        k = np.clip(rng.normal(k0, 0.08), 0.01, 1.0)
+        L = loss(v_max, k)
+        if L < best[0]:
+            best = (L, v_max, k)
+            v0, k0 = v_max, k
+
+    return best[1], best[2], best[0]
+
+
+# -----------------------------
+# Main
+# -----------------------------
+def main():
+    parser = argparse.ArgumentParser(description="Fit rate-coding LIF model to real data.")
+    parser.add_argument("--data", required=True, help="Path to CSV data file.")
+    parser.add_argument("--format", choices=["rate_curve", "spike_times"], required=True,
+                        help="CSV format: rate_curve or spike_times.")
+    args = parser.parse_args()
+
+    if args.format == "rate_curve":
+        intensities, rates_obs = load_rate_curve_csv(args.data)
+    else:
+        intensities, rates_obs = load_spike_times_csv(args.data)
+
+    # LIF parameters (you can keep these fixed or tune later)
+    lif_kwargs = dict(
+        t_ms=1000,
+        dt=0.1,
+        v_rest=-65.0,
+        v_reset=-65.0,
+        v_th=-50.0,
+        tau_m=20.0,
+        refractory_ms=2.0,
+        noise_std=0.8,
+    )
+
+    # Fit receptor curve parameters (biologically meaningful)
+    v_max_fit, k_fit, mse = fit_vmax_k(intensities, rates_obs, lif_kwargs, sim_repeats=5)
+
+    # Predict with best-fit parameters
+    rates_pred = predict_rate_curve(intensities, v_max_fit, k_fit, sim_repeats=10, **lif_kwargs)
+
+    print("Best-fit parameters:")
+    print(f"  v_max = {v_max_fit:.3f}")
+    print(f"  k     = {k_fit:.3f}")
+    print(f"  MSE   = {mse:.3f}")
+
+    # Plot observed vs predicted
+    plt.figure(figsize=(9, 4))
+    plt.plot(intensities, rates_obs, marker="o", linestyle="-", label="Observed (data)")
+    plt.plot(intensities, rates_pred, marker="o", linestyle="--", label="Model fit")
+    plt.title("Somatosensory rate coding: real data vs fitted model")
+    plt.xlabel("Stimulus intensity (a.u.)")
+    plt.ylabel("Firing rate (Hz)")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+
+if __name__ ==
