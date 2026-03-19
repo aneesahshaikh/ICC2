@@ -1,0 +1,160 @@
+# Computational Learning and Memory — V1 Worksheet Edition
+
+
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+import matplotlib.pyplot as plt
+
+# Make results more repeatable
+np.random.seed(0)
+torch.manual_seed(0)
+
+class Autoencoder(nn.Module):
+    def __init__(self, input_size, latent_size=8):
+        super(Autoencoder, self).__init__()
+        self.encoder = nn.Sequential(
+            nn.Linear(input_size, latent_size),
+            nn.ReLU()
+        )
+        self.decoder = nn.Sequential(
+            nn.Linear(latent_size, input_size),
+            nn.Sigmoid()
+        )
+
+    def forward(self, x):
+        z = self.encoder(x)
+        return self.decoder(z)
+
+def encode_string(s, max_len, char_to_idx):
+    one_hot = np.zeros((max_len, len(char_to_idx)))
+    for i, c in enumerate(s.lower()[:max_len]):
+        if c in char_to_idx:
+            one_hot[i][char_to_idx[c]] = 1
+    return one_hot.flatten()
+
+def train_autoencoder(normal_inputs, epochs=300, lr=0.01):
+    max_len = max(len(s) for s in normal_inputs)
+    vocab = sorted(set(''.join(normal_inputs)))
+    char_to_idx = {c: i for i, c in enumerate(vocab)}
+
+    X_train = np.array([encode_string(s, max_len, char_to_idx) for s in normal_inputs])
+    X_train = torch.FloatTensor(X_train)
+
+    model = Autoencoder(input_size=X_train.shape[1])
+    criterion = nn.MSELoss()
+    optimizer = optim.Adam(model.parameters(), lr=lr)
+
+    losses = []
+    for epoch in range(epochs):
+        optimizer.zero_grad()
+        output = model(X_train)
+        loss = criterion(output, X_train)
+        loss.backward()
+        optimizer.step()
+        losses.append(loss.item())
+
+    return model, X_train, max_len, char_to_idx, losses
+
+def is_anomaly(model, input_str, max_len, char_to_idx, threshold=0.05):
+    x = encode_string(input_str, max_len, char_to_idx)
+    x = torch.FloatTensor(x).unsqueeze(0)
+    with torch.no_grad():
+        reconstruction = model(x)
+        error = torch.mean((x - reconstruction) ** 2).item()
+    return error > threshold, error
+
+def summarize_results(model, test_inputs, max_len, char_to_idx, threshold=0.05):
+    normal_words = []
+    anomaly_words = []
+
+    for input_str in test_inputs:
+        anomaly, err = is_anomaly(model, input_str, max_len, char_to_idx, threshold)
+        status = "[!] Anomaly" if anomaly else "[✓] Normal"
+        print(f"{input_str:12} {status} (error={err:.4f})")
+        if anomaly:
+            anomaly_words.append(input_str)
+        else:
+            normal_words.append(input_str)
+
+    return normal_words, anomaly_words
+
+## Original V1 model
+
+# Original training data from the assignment
+normal_inputs = ["login", "logout", "download", "upload", "scan", "open", "close"]
+
+model, X_train, max_len, char_to_idx, losses = train_autoencoder(normal_inputs)
+
+plt.figure(figsize=(7, 4))
+plt.plot(losses)
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.title("Training Loss for Original V1 Model")
+plt.grid(True)
+plt.show()
+
+# Original style test set with worksheet edits added
+
+# Q6 added value: "inject" -> usually detected as an anomaly
+# Q7 added value: "closed" -> usually detected as normal because it resembles "close"
+test_inputs = [
+    "login",
+    "logout",
+    "hack",
+    "destroy",
+    "download",
+    "apple",   # Q6 example
+    "steal",
+    "command"    # Q7 example
+]
+
+print("Original command results with worksheet edits:")
+original_normal, original_anomaly = summarize_results(model, test_inputs, max_len, char_to_idx)
+
+print("\nNormal words:", original_normal)
+print("Anomalies:", original_anomaly)
+
+## Q8 code edit: change the normal input commands to a connected set of animal terms
+
+# New connected training set for Q8: animals
+animal_normal_inputs = [
+    "dog", "cat", "sheep", "cow", "horse",
+    "goat", "lion", "tiger", "bear", "wolf"
+]
+
+animal_model, animal_X_train, animal_max_len, animal_char_to_idx, animal_losses = train_autoencoder(animal_normal_inputs)
+
+plt.figure(figsize=(7, 4))
+plt.plot(animal_losses)
+plt.xlabel("Epoch")
+plt.ylabel("Loss")
+plt.title("Training Loss for Animal Word Set")
+plt.grid(True)
+plt.show()
+
+# Test 10 terms for the animal version
+animal_test_inputs = [
+    "dog",
+    "cat",
+    "sheep",
+    "cow",
+    "horse",
+    "table",
+    "bike",
+    "pencil",
+    "sun",
+    "keyboard"
+]
+
+print("Animal word results:")
+animal_normal, animal_anomaly = summarize_results(
+    animal_model, animal_test_inputs, animal_max_len, animal_char_to_idx
+)
+
+print("\nQ8 summary")
+print("Connection being modeled: animal words")
+print("Normal:", animal_normal)
+print("Anomalies:", animal_anomaly)
